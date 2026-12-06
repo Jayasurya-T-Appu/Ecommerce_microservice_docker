@@ -11,12 +11,12 @@ const objectId = (value, helpers) =>{
 const orderItemSchema = Joi.object({
     productId: Joi.string().custom(objectId).required(),
     quantity: Joi.number().min(1).required(),
-    price: Joi.number().required()
+    price: Joi.number().optional() // ignored: price always comes from the product service
 })
 const orderSchema = Joi.object({
     userId: Joi.string().custom(objectId).required(),
     items: Joi.array().items(orderItemSchema).min(1).required(),
-    totalAmount: Joi.number().required(),
+    totalAmount: Joi.number().optional(), // ignored: computed on the server
     shippingAddress: Joi.object({
         fullName: Joi.string().trim().required(),
         addressLine1: Joi.string().trim().required(),

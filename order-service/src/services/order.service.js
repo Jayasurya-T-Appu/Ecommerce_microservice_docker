@@ -1,71 +1,80 @@
+const grpc = require('@grpc/grpc-js');
 const Order = require('../models/order.model');
-const productClient = require('../grpcClient')
-class OrderError extends Error{
+const productClient = require('../grpcClient');
+
+class OrderError extends Error {
     constructor(message, statusCode) {
         super(message);
         this.statusCode = statusCode;
     }
 }
 
+// Promise wrappers around the callback-style gRPC client.
+const getProduct = (id) =>
+    new Promise((resolve, reject) => {
+        productClient.getProductById({ id }, (err, response) => {
+            if (err?.code === grpc.status.NOT_FOUND) return reject(new OrderError(`Product ${id} not found`, 404));
+            if (err) return reject(new OrderError(`Product service error: ${err.message}`, 502));
+            resolve(response);
+        });
+    });
+
+const reserveStock = (productId, quantity) =>
+    new Promise((resolve, reject) => {
+        productClient.updateProductQuantity({ productId, quantity }, (err, response) => {
+            if (err) return reject(new OrderError(`Product service error: ${err.message}`, 502));
+            if (!response.success) {
+                const status = response.message === 'Product not found' ? 404 : 409;
+                return reject(new OrderError(response.message, status));
+            }
+            resolve();
+        });
+    });
+
+const restoreStock = (productId, quantity) =>
+    new Promise((resolve) => {
+        productClient.restoreProductQuantity({ productId, quantity }, (err, response) => {
+            if (err || !response?.success) {
+                // Never throw from a rollback; log loudly so it can be reconciled.
+                console.error(`⚠️ Failed to restore ${quantity} of product ${productId}:`, err?.message || response?.message);
+            }
+            resolve();
+        });
+    });
+
+/**
+ * Creates an order across two services without a distributed transaction:
+ *  1. For each item, fetch the authoritative price from the product service.
+ *  2. Atomically reserve stock (the product service rejects it if stock is short).
+ *  3. If any step fails, put back every reservation made so far (compensation).
+ *  4. Save the order with server-computed prices; the client's prices are never trusted.
+ */
 exports.createOrder = async (orderData) => {
-    try { 
-        const { items } = orderData;
+    const reserved = [];
+
+    try {
         const orderItems = [];
-        let totalPrice = 0;
-        for (const item of items) {
-            // 1. Get product by ID
-            const product = await new Promise((resolve, reject) => {
-                productClient.getProductById({ id: item.productId }, (err, response) => {
-                    if (err) reject(err);
-                    else resolve(response);
-                });
-            });
+        let totalAmount = 0;
 
-            if (!product) {
-                throw new OrderError('Product not found', 404);
-            }
+        for (const item of orderData.items) {
+            const product = await getProduct(item.productId);
+            await reserveStock(item.productId, item.quantity);
+            reserved.push({ productId: item.productId, quantity: item.quantity });
 
-            if (product.stock < item.quantity) {
-                throw new OrderError(`Insufficient stock for product ${product.name}`, 400);
-            }
-            // 2. Update product quantity (decrease stock)
-            await new Promise((resolve, reject) => {
-                productClient.updateProductQuantity(
-                    { productId: item.productId, quantity: item.quantity },
-                    (err, response) => {
-                        if (err || !response.success) {
-                            reject(
-                                new OrderError(response?.message || err.message, 500)
-                            );
-                        } else {
-                            resolve();
-                        }
-                    }
-                );
-            });
-
-            // 3. Prepare order item and add to list
-            orderItems.push({
-                productId: product.id,
-                price: product.price,
-                quantity: item.quantity
-            });
-
-            totalPrice += product.price * item.quantity;
+            orderItems.push({ productId: product.id, price: product.price, quantity: item.quantity });
+            totalAmount += product.price * item.quantity;
         }
 
-        // 4. Create Order
-        const NewOrder = {
+        return await Order.create({
             userId: orderData.userId,
             items: orderItems,
-            totalAmount: totalPrice,
+            totalAmount,
             shippingAddress: orderData.shippingAddress
-        };
-
-        const order = await Order.create(NewOrder);
-        return order;
-
+        });
     } catch (error) {
+        await Promise.all(reserved.map((r) => restoreStock(r.productId, r.quantity)));
+
+        if (error instanceof OrderError) throw error;
         throw new OrderError('Error creating order: ' + error.message, 500);
     }
 };

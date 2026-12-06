@@ -5,6 +5,8 @@ package product;
 service ProductService {
   rpc GetProductById (ProductRequest) returns (ProductResponse);
   rpc UpdateProductQuantity (UpdateQuantityRequest) returns (UpdateQuantityResponse);
+  // Compensating action: puts stock back when a multi-item order fails part-way.
+  rpc RestoreProductQuantity (UpdateQuantityRequest) returns (UpdateQuantityResponse);
 }
 
 message ProductRequest {

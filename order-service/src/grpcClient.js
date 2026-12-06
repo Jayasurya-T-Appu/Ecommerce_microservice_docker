@@ -9,7 +9,7 @@ const grpcObject = grpc.loadPackageDefinition(packageDefinition)
 const productProto = grpcObject.product
 
 const client = new productProto.ProductService(
-    'product-service:50051',
+    process.env.PRODUCT_GRPC_URL || 'product-service:50051',
     grpc.credentials.createInsecure()
 )
 
